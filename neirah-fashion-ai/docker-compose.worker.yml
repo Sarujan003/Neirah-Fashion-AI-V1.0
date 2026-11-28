@@ -1,0 +1,11 @@
+services:
+  renderer:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    env_file:
+      - .env.local
+    environment:
+      WORKER_POLL_MS: "3000"
+      FFMPEG_PATH: ffmpeg
+    restart: unless-stopped

@@ -1,1 +1,0 @@
-# Neirah-Fashion-AI-V1.0
