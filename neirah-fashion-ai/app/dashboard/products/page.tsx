@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { StudioNavbar } from "@/components/studio-navbar";
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Check, CircleAlert, ExternalLink, ImagePlus, LoaderCircle, Package2, Pencil, Plus, Save, Sparkles, Trash2, Unplug } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, ImagePlus, LoaderCircle, Package2, Pencil, Plus, Save, Share2, Sparkles, Trash2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 
 type Business = { id: string; name: string; website_url: string | null; contact_phone: string | null; brand_color: string; logo_public_id: string | null; logo_format: string | null };
@@ -24,27 +24,6 @@ export default function ProductsPage() {
   const [productPrice, setProductPrice] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "error" | "success"; text: string } | null>(null);
-  const [xConnected, setXConnected] = useState(false);
-  const [xUsername, setXUsername] = useState<string | null>(null);
-  const [xBusy, setXBusy] = useState(false);
-  const [xLoading, setXLoading] = useState(true);
-
-  async function loadXConnection() {
-    try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return;
-      const response = await fetch("/api/x/connection", { headers: { Authorization: `Bearer ${session.access_token}` } });
-      const result = await response.json() as { connected?: boolean; username?: string | null };
-      if (response.ok) {
-        setXConnected(Boolean(result.connected));
-        setXUsername(result.username || null);
-      }
-    } catch {
-      setNotice({ kind: "error", text: "Could not check the X account connection. Refresh and try again." });
-    } finally {
-      setXLoading(false);
-    }
-  }
 
   async function loadWorkspace() {
     const { data: { user }, error: authError } = await supabase.auth.getUser();
@@ -129,61 +108,9 @@ export default function ProductsPage() {
   }
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadWorkspace();
-      void loadXConnection();
-      const callbackResult = new URLSearchParams(window.location.search).get("x");
-      const callbackMessages: Record<string, { kind: "error" | "success"; text: string }> = {
-        connected: { kind: "success", text: "Your X account is connected to this business. Posts will publish from this account." },
-        "connect-error": { kind: "error", text: "X account connection did not complete. Try connecting again." },
-        "config-error": { kind: "error", text: "X app configuration is incomplete. Check the server environment and callback URL." },
-        "state-error": { kind: "error", text: "X returned to a different app address or the connection expired. Open the app with the configured callback hostname and try again." },
-        "token-error": { kind: "error", text: "X did not authorize the app. Check its OAuth settings and scopes." },
-        "profile-error": { kind: "error", text: "Could not read the authorized X profile. Try connecting again." },
-        "save-error": { kind: "error", text: "X authorized the app, but the connection could not be saved. Apply migration 006 and reconnect." },
-      };
-      if (callbackResult && callbackMessages[callbackResult]) {
-        setNotice(callbackMessages[callbackResult]);
-        window.history.replaceState({}, "", window.location.pathname);
-      }
-    }, 0);
+    const timer = window.setTimeout(() => { void loadWorkspace(); }, 0);
     return () => window.clearTimeout(timer);
   }, []);
-
-  async function connectX() {
-    setXBusy(true);
-    setNotice(null);
-    try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) throw new Error("Please sign in again.");
-      const response = await fetch("/api/x/connect", { method: "POST", headers: { Authorization: `Bearer ${session.access_token}` } });
-      const result = await response.json() as { authorizationUrl?: string; error?: string };
-      if (!response.ok || !result.authorizationUrl) throw new Error(result.error || "Could not start X authorization.");
-      window.location.assign(result.authorizationUrl);
-    } catch (error) {
-      setNotice({ kind: "error", text: error instanceof Error ? error.message : "Could not connect X." });
-      setXBusy(false);
-    }
-  }
-
-  async function disconnectX() {
-    setXBusy(true);
-    setNotice(null);
-    try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) throw new Error("Please sign in again.");
-      const response = await fetch("/api/x/connection", { method: "DELETE", headers: { Authorization: `Bearer ${session.access_token}` } });
-      const result = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(result.error || "Could not disconnect X.");
-      setXConnected(false);
-      setXUsername(null);
-      setNotice({ kind: "success", text: "X account disconnected from this business." });
-    } catch (error) {
-      setNotice({ kind: "error", text: error instanceof Error ? error.message : "Could not disconnect X." });
-    } finally {
-      setXBusy(false);
-    }
-  }
 
   async function saveBusiness(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -269,7 +196,7 @@ export default function ProductsPage() {
           <section className="mt-7 rounded-2xl border border-[#eeedf3] bg-white p-5 shadow-sm sm:p-7"><div className="mb-5 flex items-center gap-3"><span className="flex size-10 items-center justify-center rounded-xl bg-[#eee9fc] text-[#7654d6]"><Sparkles className="size-5" /></span><div><h2 className="text-sm font-semibold">Business profile</h2><p className="mt-1 text-xs text-[#85859a]">One profile is connected to your login for this V1.</p></div></div>
             <form onSubmit={saveBusiness} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto] lg:items-end"><div><label htmlFor="business-name" className="mb-1.5 block text-xs font-medium">Business name</label><input id="business-name" className={inputClass} value={businessName} onChange={(event) => setBusinessName(event.target.value)} placeholder="e.g. Neirah Fashion" required maxLength={120} /></div><div><label htmlFor="website-url" className="mb-1.5 block text-xs font-medium">Website (optional)</label><input id="website-url" className={inputClass} type="url" value={websiteUrl} onChange={(event) => setWebsiteUrl(event.target.value)} placeholder="https://yourbrand.com" /></div><div><label htmlFor="contact-phone" className="mb-1.5 block text-xs font-medium">Contact telephone (optional)</label><input id="contact-phone" className={inputClass} type="tel" value={contactPhone} onChange={(event) => setContactPhone(event.target.value)} placeholder="+94 77 123 4567" maxLength={32} /></div><button disabled={busy} className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[#7654d6] px-4 text-xs font-medium text-white transition hover:bg-[#6441c4] disabled:opacity-50"><Save className="size-4" /> Save profile</button></form>
             {business && <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#eeedf3] bg-[#faf9fc] p-4"><div className="flex items-center gap-3"><span className="flex size-10 items-center justify-center rounded-lg bg-white text-[#7654d6]"><ImagePlus className="size-5" /></span><div><p className="text-xs font-semibold">Brand logo</p><p className="mt-1 text-[10px] text-[#85859a]">{business.logo_public_id ? "Logo saved · included on new video renders" : "Add a PNG, JPEG or WebP logo (up to 5 MB)"}</p></div></div><input ref={logoInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" onChange={(event) => void uploadLogo(event.target.files?.[0])} /><button type="button" disabled={logoBusy} onClick={() => logoInputRef.current?.click()} className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#e4e3ec] bg-white px-3.5 text-xs font-medium text-[#7654d6] hover:border-[#b8a5e8] disabled:opacity-50">{logoBusy ? <LoaderCircle className="size-3.5 animate-spin" /> : <ImagePlus className="size-3.5" />}{business.logo_public_id ? "Replace logo" : "Upload logo"}</button></div>}
-            {business && <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#eeedf3] bg-[#faf9fc] p-4"><div className="flex items-center gap-3"><span className="flex size-10 items-center justify-center rounded-lg bg-white text-[#7654d6]"><ExternalLink className="size-5" /></span><div><p className="text-xs font-semibold">Social account</p><p className="mt-1 text-[10px] text-[#85859a]">{xLoading ? "Checking connection…" : xConnected ? `Connected to X as @${xUsername}. Posts for ${business.name} go to this account.` : `Connect the X account that belongs to ${business.name}. Each business authorizes its own account.`}</p><p className="mt-1 text-[10px] text-[#85859a]">Neirah&apos;s X developer app enables sign-in; this connects your business&apos;s own account.</p></div></div><div className="flex items-center gap-2">{xConnected ? <button type="button" onClick={() => void disconnectX()} disabled={xBusy || xLoading} className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#e4e3ec] bg-white px-3.5 text-xs font-medium text-[#686981] disabled:opacity-50">{xBusy ? <LoaderCircle className="size-3.5 animate-spin" /> : <Unplug className="size-3.5" />}Disconnect X</button> : <button type="button" onClick={() => void connectX()} disabled={xBusy || xLoading} className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#e4e3ec] bg-white px-3.5 text-xs font-medium text-[#7654d6] hover:border-[#b8a5e8] disabled:opacity-50">{xBusy ? <LoaderCircle className="size-3.5 animate-spin" /> : <ExternalLink className="size-3.5" />}Connect X account</button>}</div></div>}
+            {business && <div className="mt-4 flex items-start gap-3 rounded-xl border border-[#eeedf3] bg-[#faf9fc] p-4"><span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-white text-[#7654d6]"><Share2 className="size-5" /></span><div><p className="text-xs font-semibold">Share on X</p><p className="mt-1 text-[10px] leading-4 text-[#85859a]">No account connection is needed. From Projects, X opens with your caption and hashtags so you can choose an account and attach the rendered video.</p></div></div>}
           </section>
 
           {business && <section className="mt-6 grid gap-6 lg:grid-cols-[.9fr_1.1fr]">

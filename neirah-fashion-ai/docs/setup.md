@@ -27,7 +27,13 @@ The render color feature adds [`202611280004_render_colors_background.sql`](../s
 
 The bilingual caption feature adds [`202611280005_caption_templates.sql`](../supabase/migrations/202611280005_caption_templates.sql). Run it after migration 004. It saves the selected caption preset and allows the caption-generated event in project history.
 
-X account connection and manual publishing add [`202611280006_x_publishing.sql`](../supabase/migrations/202611280006_x_publishing.sql). Run it after migration 005. OAuth credentials are encrypted by the server; the connection and post-history tables have no browser RLS access and are used only by trusted server routes.
+The optional soundtrack feature adds [`202611290001_project_music.sql`](../supabase/migrations/202611290001_project_music.sql). Apply it after migration 005 to store each project's private Cloudinary track metadata and mix level.
+
+The stop/delete feature adds [`202611290002_render_cancellation.sql`](../supabase/migrations/202611290002_render_cancellation.sql). Apply it after the soundtrack migration. It adds `cancel_requested`, records `render_cancelled` events, and prevents the worker from claiming a cancelled queued job. Rebuild the worker after applying it.
+
+The source-audio mute option adds [`202611290003_render_mute_source_audio.sql`](../supabase/migrations/202611290003_render_mute_source_audio.sql). Apply it after the stop/delete migration. It stores a per-project flag that lets the render dialog mute the source video's own audio; when music is selected, only the soundtrack is heard, and without music the output is silent.
+
+The legacy migration `202611280006_x_publishing.sql` belongs to the previous direct API integration. Web Intent sharing does not use its tables; do not apply it for a fresh setup. Leave migration history intact if it was already applied.
 
 ## 3. Cloudinary media
 
@@ -59,7 +65,7 @@ The renderer runs as a separate Docker service. It polls the PostgreSQL queue, a
    ```
 
 6. In Dashboard → Products, set your business name, optional telephone and website, and upload a logo if desired.
-7. In Dashboard → Projects, select **Choose style & render**, pick a layout and colors, then queue the render. Refresh after the worker finishes. The selected layout renders business name, product, price, telephone, website, and optional logo over the source footage. It then appends a four-second black end card with those details centered in the selected text color; source audio ends with the original footage and the end card is silent. Output is H.264/AAC MP4 at 1080×1920. No licensed background track is currently added.
+7. In Dashboard → Projects, select **Choose style & render**, pick a layout and colors, optionally upload a music file (MP3/WAV/M4A/AAC/OGG/FLAC, up to 20 MB), set its mix level, choose whether to mute the original video audio, then queue the render. Refresh after the worker finishes. Music is uploaded privately to the owner's Cloudinary folder, selected per project, mixed below source audio (or used alone when the original audio is muted), and continues through the four-second black end card. Without an uploaded track, source audio is preserved unless muted, in which case the output is silent. Output is H.264/AAC MP4 at 1080×1920. Use music you have permission to use. From the project list, **Stop render** cancels a queued or processing job; a processing job is returned to draft after the worker halts FFmpeg. **Delete** removes the project and its private source, output, and selected music from Cloudinary. Stop a processing render before deleting it.
 
 Stop the worker with `docker compose -f docker-compose.worker.yml down`.
 
@@ -75,30 +81,15 @@ CLOUDINARY_API_KEY=your-api-key
 CLOUDINARY_API_SECRET=your-api-secret
 GEMINI_API_KEY=replace-with-your-gemini-api-key
 GEMINI_MODEL=gemini-3.5-flash-lite
-X_CLIENT_ID=replace-with-your-x-oauth-client-id
-X_CLIENT_SECRET=replace-with-your-x-oauth-client-secret
-X_OAUTH_REDIRECT_URI=http://localhost:3000/api/x/callback
-X_OAUTH_STATE_SECRET=replace-with-a-random-secret-at-least-32-characters
-X_TOKEN_ENCRYPTION_KEY=replace-with-base64-encoded-32-byte-key
 ```
 
 Keep `GEMINI_API_KEY` server-only; never prefix it with `NEXT_PUBLIC_`. Replace the placeholder in `.env.local` with the key from Google AI Studio and restart `npm run dev` so Next.js loads it. `GEMINI_MODEL` can be changed if the key does not have access to the default model. The generation endpoint calls Gemini's `generateContent` REST API with structured JSON output and saves English/Tamil captions and hashtags to Supabase.
 
 The database migration should be applied through the Supabase SQL Editor or CLI; the app does not need a direct PostgreSQL password for normal user-scoped operations. Add server-only credentials only when a worker or privileged service actually requires them.
 
-## X account connection and publishing
+## Share a caption on X
 
-Each business connects its own X account from **Products → Business profile → Social account**. The X client ID and secret in the server environment identify Neirah's OAuth application; they do not select a shared posting account. A business owner authorizes their own X account, and the resulting encrypted tokens are stored against that business. The Projects page only displays the connected account and offers manual **Post ... + video** actions for reviewed captions. Publishing attaches the completed MP4 and the caption/hashtags currently shown in the editor. It does not auto-publish or schedule posts.
-
-1. In the X Developer Console, create a Project and App. Enable OAuth 2.0 Authorization Code with PKCE and configure a **Web App** (confidential client).
-2. Add the callback URL exactly as `http://localhost:3000/api/x/callback` for local development. Add the exact deployed callback URL separately when deploying.
-3. Enable these scopes: `tweet.read`, `tweet.write`, `users.read`, `media.write`, and `offline.access`.
-4. Add the app's Client ID and Client Secret to `.env.local` as `X_CLIENT_ID` and `X_CLIENT_SECRET`. Set `X_OAUTH_REDIRECT_URI` to the exact callback URL.
-5. Generate two independent secrets and keep them server-only. `X_OAUTH_STATE_SECRET` must be at least 32 characters. `X_TOKEN_ENCRYPTION_KEY` must be a base64-encoded 32-byte key. Generate them with Node's `crypto.randomBytes(32)` and encode the encryption key as base64; do not reuse the same secret for both settings.
-6. Run migration 006, restart Next.js, open Products, and choose **Connect X account** in the business profile. Each business owner signs in to and approves their own X account.
-7. Review the caption and hashtags in Projects, save any edits, and click **Post [language] + video** to send the displayed copy and rendered MP4. Check X's current [API pricing](https://developer.x.com/) before testing; X uses pay-per-use billing and rates can change.
-
-The X access and refresh tokens are encrypted with AES-256-GCM before being saved. The app refreshes authorization server-side when possible and lets the owner disconnect the account. Video upload uses X's v2 chunked media workflow. The current app enforces a 256 MB cap to keep server memory use bounded. A real publish still requires valid X credentials, migration 006, account authorization, and available X API access/credits.
+Projects opens X's composer with the edited caption, hashtags, and saved business website prefilled. Choose the English or Tamil share link, select an X account in X, attach the rendered MP4 manually, review, and publish there. This does not upload videos, auto-publish, or require X developer credentials/API access. Migration 006 is historical and not required for this flow.
 
 ## Checks
 
@@ -112,7 +103,7 @@ npm run build
 
 - The dashboard's inspiration content remains presentation content rather than saved project data.
 - See [requirements-status.md](requirements-status.md) for completed and pending items from the JSD task PDF.
-- Main remaining product work: licensed music; approve/request-changes workflow; server-side media/duration validation.
+- Main remaining product work: approval/request-changes workflow and server-side media/duration validation. User-provided soundtrack upload and FFmpeg mixing are available after applying the soundtrack migration; stop-render and project deletion require the cancellation migration and a rebuilt worker. Source-audio muting requires the mute-source-audio migration.
 - Caption generation has five reusable styles, uses the saved product description when supplied, includes product name and price, returns English/Tamil captions with hashtags, and supports edits. The project owner reports a caption was generated successfully.
-- X OAuth connection and video-posting code is implemented. Apply migration 006, configure the developer app values and encryption secrets, authorize the account, and verify a real post. Review current X API pricing before publishing.
+- X Web Intent sharing is implemented; verify English/Tamil text, hashtags, website links, and manual video attachment during acceptance QA.
 - Rebuild and demonstrate the latest end card and all template variants, then complete acceptance QA, test report, demo recording, and VPS deployment.

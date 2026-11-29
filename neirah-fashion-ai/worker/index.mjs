@@ -25,6 +25,26 @@ function describeError(error) {
   return { message: typeof error === "string" ? error.slice(0, 1000) : "Unknown render failure.", errorType: typeof error };
 }
 
+class RenderCancelledError extends Error {
+  constructor() {
+    super("Render cancelled by user.");
+    this.name = "RenderCancelledError";
+  }
+}
+
+async function isCancelRequested(projectId) {
+  const { data, error } = await supabase
+    .from("video_projects")
+    .select("cancel_requested")
+    .eq("id", projectId)
+    .maybeSingle();
+  if (error) {
+    log("warn", "render_cancel_check_failed", { projectId, message: error.message });
+    return false;
+  }
+  return Boolean(data?.cancel_requested);
+}
+
 function requiredEnvironment(name) {
   const value = process.env[name];
   if (!value) throw new Error(`Missing required environment variable: ${name}`);
@@ -69,20 +89,73 @@ function filterPath(value) {
   return value.replaceAll("\\", "\\\\").replaceAll(":", "\\:").replaceAll("'", "\\'").replaceAll("%", "\\%").replaceAll(",", "\\,").replaceAll("[", "\\[").replaceAll("]", "\\]");
 }
 
-function runFfmpeg(args) {
+function runFfmpeg(args, shouldAbort) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, args, { stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
+    let settled = false;
+    let checking = false;
+    let cancelled = false;
+    const check = async () => {
+      if (settled || checking || cancelled) return;
+      checking = true;
+      try {
+        if (await shouldAbort()) {
+          cancelled = true;
+          child.kill("SIGKILL");
+        }
+      } catch {
+        // Transient cancellation-check failures should not stop the render.
+      } finally {
+        checking = false;
+      }
+    };
+    const timer = setInterval(check, 3000);
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(timer);
+      callback(value);
+    };
     child.stderr.on("data", (chunk) => {
       stderr = `${stderr}${chunk.toString()}`.slice(-12000);
     });
-    child.on("error", (error) => reject(error));
+    child.on("error", (error) => finish(reject, error));
     child.on("close", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`FFmpeg exited with code ${code}: ${stderr.slice(-3000)}`));
+      if (cancelled) return finish(reject, new RenderCancelledError());
+      if (code === 0) return finish(resolve);
+      finish(reject, new Error(`FFmpeg exited with code ${code}: ${stderr.slice(-3000)}`));
     });
   });
 }
+
+function probeAudio(filePath) {
+  return new Promise((resolve) => {
+    const child = spawn(process.env.FFPROBE_PATH || "ffprobe", ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0", filePath], { stdio: ["ignore", "pipe", "ignore"] });
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk.toString(); });
+    child.on("error", () => resolve(false));
+    child.on("close", (code) => resolve(code === 0 && output.trim().length > 0));
+  });
+}
+
+function probeDuration(filePath) {
+  return new Promise((resolve) => {
+    const child = spawn(process.env.FFPROBE_PATH || "ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration:format=duration", "-of", "default=nw=1:nk=1", filePath], { stdio: ["ignore", "pipe", "ignore"] });
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk.toString(); });
+    child.on("error", () => resolve(null));
+    child.on("close", (code) => {
+      if (code !== 0) return resolve(null);
+      for (const line of output.split(/\r?\n/)) {
+        const duration = Number.parseFloat(line.trim());
+        if (Number.isFinite(duration) && duration > 0) return resolve(duration);
+      }
+      resolve(null);
+    });
+  });
+}
+
 
 async function downloadToFile(url, destination) {
   const response = await fetch(url, { signal: AbortSignal.timeout(60 * 60 * 1000) });
@@ -90,13 +163,14 @@ async function downloadToFile(url, destination) {
   await pipeline(Readable.fromWeb(response.body), createWriteStream(destination));
 }
 
-async function render(job, product, business, workDir) {
+async function render(job, product, business, workDir, shouldAbort) {
   if (!job.source_public_id || !job.source_format) throw new Error("Project source media metadata is incomplete.");
   if (!job.source_bytes || Number(job.source_bytes) > MAX_SOURCE_BYTES) throw new Error("Source video exceeds the worker's 100 MB render limit.");
 
   const sourcePath = path.join(workDir, "source");
   const logoPath = path.join(workDir, `logo.${business.logo_format || "png"}`);
   const outputPath = path.join(workDir, "rendered.mp4");
+  const musicPath = path.join(workDir, `music.${job.render_music_format || "mp3"}`);
   const brandTextPath = path.join(workDir, "brand.txt");
   const titleTextPath = path.join(workDir, "title.txt");
   const closingBrandTextPath = path.join(workDir, "closing-brand.txt");
@@ -118,6 +192,18 @@ async function render(job, product, business, workDir) {
     });
     await downloadToFile(logoUrl, logoPath);
   }
+  const hasMusic = Boolean(job.render_music_public_id && job.render_music_format);
+  const muteSourceAudio = job.render_mute_source_audio === true;
+  if (hasMusic) {
+    const musicUrl = cloudinary.utils.private_download_url(job.render_music_public_id, job.render_music_format, {
+      resource_type: "video",
+      type: "authenticated",
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    });
+    await downloadToFile(musicUrl, musicPath);
+  }
+
+  if (await shouldAbort()) throw new RenderCancelledError();
 
   const brand = (business.name || "Neirah Studio").trim().slice(0, 70);
   const title = wrapTitle(product.name || job.title);
@@ -189,16 +275,30 @@ async function render(job, product, business, workDir) {
       `${cardBackground},${closingCardFilters},fps=30,setsar=1,setpts=PTS-STARTPTS[closing]`,
       `[main][closing]concat=n=2:v=1:a=0[outv]`,
     ].join(";");
-  await runFfmpeg([
-    "-hide_banner", "-y", "-i", sourcePath,
-    ...(hasLogo ? ["-i", logoPath] : []),
-    "-filter_complex", filterGraph,
-    "-map", "[outv]", "-map", "0:a?",
+  const [hasSourceAudio, sourceDuration] = hasMusic
+    ? await Promise.all([muteSourceAudio ? Promise.resolve(false) : probeAudio(sourcePath), probeDuration(sourcePath)])
+    : [false, null];
+  const outputDuration = hasMusic && sourceDuration ? sourceDuration + endCardDuration : null;
+  if (hasMusic && !outputDuration) throw new Error("Could not determine the source video duration for music mixing.");
+  const audioInputIndex = hasLogo ? 2 : 1;
+  const audioFilter = hasMusic
+    ? hasSourceAudio
+      ? `;[0:a:0]volume=0.22[sourceAudio];[${audioInputIndex}:a:0]volume=${Math.min(100, Math.max(0, Number(job.render_music_volume ?? 70))) / 100}[musicAudio];[sourceAudio][musicAudio]amix=inputs=2:duration=longest:dropout_transition=2[outa]`
+      : `;[${audioInputIndex}:a:0]volume=${Math.min(100, Math.max(0, Number(job.render_music_volume ?? 70))) / 100}[outa]`
+    : "";
+  const ffmpegArgs = ["-hide_banner", "-y", "-i", sourcePath, ...(hasLogo ? ["-i", logoPath] : [])];
+  if (hasMusic) ffmpegArgs.push("-stream_loop", "-1", "-i", musicPath);
+  ffmpegArgs.push(
+    "-filter_complex", `${filterGraph}${audioFilter}`,
+    "-map", "[outv]", ...(hasMusic ? ["-map", "[outa]", "-shortest"] : muteSourceAudio ? ["-an"] : ["-map", "0:a?"]),
+    ...(outputDuration ? ["-t", outputDuration.toFixed(3)] : []),
     "-c:v", "libx264", "-preset", "medium", "-crf", "21",
     "-pix_fmt", "yuv420p", "-r", "30",
     "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
     "-movflags", "+faststart", outputPath,
-  ]);
+  );
+  await runFfmpeg(ffmpegArgs, shouldAbort);
+  if (await shouldAbort()) throw new RenderCancelledError();
 
   const outputStats = await stat(outputPath);
   const asset = await cloudinary.uploader.upload(outputPath, {
@@ -218,11 +318,50 @@ async function recordEvent(projectId, eventType, details) {
   if (error) log("warn", "project_event_write_failed", { projectId, message: error.message });
 }
 
+async function discardAsset(asset) {
+  if (!asset?.public_id) return;
+  try {
+    await cloudinary.uploader.destroy(asset.public_id, { resource_type: "video", type: "authenticated", invalidate: true });
+  } catch (error) {
+    log("warn", "cancelled_output_cleanup_failed", {
+      publicId: asset.public_id,
+      message: error instanceof Error ? error.message : "Unknown cleanup error",
+    });
+  }
+}
+
+async function finalizeCancelled(projectId) {
+  const { data, error } = await supabase
+    .from("video_projects")
+    .update({ status: "draft", cancel_requested: false, last_error: null })
+    .eq("id", projectId)
+    .eq("status", "processing")
+    .select("id")
+    .maybeSingle();
+  if (error) {
+    log("warn", "render_cancel_update_failed", { projectId, message: error.message });
+    return false;
+  }
+  if (!data) {
+    log("info", "render_cancel_skipped", { projectId });
+    return false;
+  }
+  await recordEvent(projectId, "render_cancelled", { source: "worker" });
+  return true;
+}
+
 async function processJob(job) {
   const workDir = await mkdtemp(path.join(os.tmpdir(), "neirah-render-"));
+  const shouldAbort = () => isCancelRequested(job.id);
   try {
+    if (job.cancel_requested || await shouldAbort()) {
+      await finalizeCancelled(job.id);
+      log("info", "render_cancelled", { projectId: job.id, phase: "before_start" });
+      return;
+    }
+
     const [projectResult, businessResult] = await Promise.all([
-      supabase.from("video_projects").select("id, business_id, product_id, title, source_public_id, source_format, source_bytes, template_key, render_color, render_text_color, render_panel_color, render_panel_enabled, render_panel_opacity, render_attempts").eq("id", job.id).single(),
+      supabase.from("video_projects").select("id, business_id, product_id, title, source_public_id, source_format, source_bytes, template_key, render_color, render_text_color, render_panel_color, render_panel_enabled, render_panel_opacity, render_music_public_id, render_music_format, render_music_bytes, render_music_volume, render_mute_source_audio, render_attempts").eq("id", job.id).single(),
       supabase.from("businesses").select("id, name, website_url, contact_phone, brand_color, logo_public_id, logo_format, owner_user_id").eq("id", job.business_id).single(),
     ]);
     if (projectResult.error || !projectResult.data) throw new Error("Could not load render project.");
@@ -235,6 +374,9 @@ async function processJob(job) {
     if (business.logo_public_id && !business.logo_public_id.startsWith(`neirah/${business.owner_user_id}/brand/`)) {
       throw new Error("Business logo path does not belong to this business owner.");
     }
+    if (project.render_music_public_id && !project.render_music_public_id.startsWith(`neirah/${business.owner_user_id}/music/`)) {
+      throw new Error("Music path does not belong to this business owner.");
+    }
     if (!project.product_id) throw new Error("Select a product before rendering.");
     const { data: product, error: productError } = await supabase
       .from("products")
@@ -244,23 +386,51 @@ async function processJob(job) {
       .single();
     if (productError || !product) throw new Error("Could not load the selected product.");
 
-    const { asset, bytes } = await render(project, product, business, workDir);
-    const { error: updateError } = await supabase.from("video_projects").update({
+    const { asset, bytes } = await render(project, product, business, workDir, shouldAbort);
+    if (await shouldAbort()) {
+      await discardAsset(asset);
+      await finalizeCancelled(project.id);
+      log("info", "render_cancelled", { projectId: project.id, phase: "after_render" });
+      return;
+    }
+    const { data: updated, error: updateError } = await supabase.from("video_projects").update({
       status: "rendered",
       output_public_id: asset.public_id,
       output_format: asset.format,
       output_bytes: bytes,
       last_error: null,
-    }).eq("id", project.id);
+    }).eq("id", project.id).eq("status", "processing").eq("cancel_requested", false).select("id").maybeSingle();
     if (updateError) throw new Error("Rendered MP4 uploaded, but project status could not be saved.");
+    if (!updated) {
+      await discardAsset(asset);
+      await finalizeCancelled(project.id);
+      log("info", "render_cancelled", { projectId: project.id, phase: "after_upload" });
+      return;
+    }
     await recordEvent(project.id, "rendered", { template: project.template_key, outputFormat: asset.format, outputBytes: bytes, width: asset.width, height: asset.height });
     log("info", "render_completed", { projectId: project.id, publicId: asset.public_id, bytes, width: asset.width, height: asset.height });
   } catch (error) {
+    if (error instanceof RenderCancelledError || await shouldAbort()) {
+      await finalizeCancelled(job.id);
+      log("info", "render_cancelled", { projectId: job.id, phase: "during_render" });
+      return;
+    }
     const errorDetails = describeError(error);
     const message = errorDetails.message;
     const attempts = Number(job.render_attempts || 1);
     const status = attempts < MAX_ATTEMPTS ? "queued" : "failed";
-    await supabase.from("video_projects").update({ status, last_error: message }).eq("id", job.id);
+    const { data: failedUpdate } = await supabase.from("video_projects")
+      .update({ status, last_error: message })
+      .eq("id", job.id)
+      .eq("status", "processing")
+      .eq("cancel_requested", false)
+      .select("id")
+      .maybeSingle();
+    if (!failedUpdate) {
+      await finalizeCancelled(job.id);
+      log("info", "render_cancelled", { projectId: job.id, phase: "after_failure" });
+      return;
+    }
     await recordEvent(job.id, "render_failed", { attempt: attempts, retrying: status === "queued", message });
     log("error", "render_failed", { projectId: job.id, attempt: attempts, retrying: status === "queued", ...errorDetails });
   } finally {

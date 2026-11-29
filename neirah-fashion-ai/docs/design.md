@@ -32,14 +32,15 @@ Prefer Geist sans for interface text and use serif type only inside visual campa
 
 - Offer reusable copy styles (product spotlight, new arrival, festive collection, special offer, minimal/elegant).
 - Generate English and Tamil captions plus separate hashtags. Use product description only when supplied, and include the catalog product name and saved price without making up discounts or product claims.
-- Let the user edit and save generated copy before posting. Manage each business's own X account from Products → Business profile. X posting requires explicit account authorization and an explicit user click; attach the reviewed caption and rendered video together, and show the resulting post link.
+- Let the user edit and save generated copy before sharing. X Web Intent links prefill English or Tamil caption, hashtags, and optional business website. The user chooses an account and manually attaches the rendered video in X before publishing.
 
 ### Marketing home
 
 - Compact brand header with sign-in and a clear start action.
 - Centered creation message and one primary CTA.
-- A large editor-inspired preview showing a fashion campaign concept.
-- Inspiration cards showing vertical social campaign directions.
+- A large campaign preview matching the real output: vertical footage with business branding, selected product, price, phone, and website placement.
+- A compact walkthrough of shipped upload, product pairing, three render layouts/color controls, optional user soundtrack, bilingual captions, and rendered MP4 review.
+- Inspiration cards previewing the real Elegant, Luxury, and Modern layouts with sample details. Keep examples illustrative; do not imply freeform timeline editing.
 
 ### Workspace
 
@@ -62,6 +63,12 @@ Prefer Geist sans for interface text and use serif type only inside visual campa
 - Keep business contact telephone in the business profile, alongside the website. Both are optional campaign overlays.
 - Render previews in the chooser should show sample business/product/price/phone/website values and clearly label them as mock data. Make the three sample compositions visibly different; these illustrations are not claims of a generated video. Only the finished worker output is a real preview.
 - Show a clear sample logo marker at each template's actual logo overlay location so users can see how their uploaded brand asset fits the composition.
+
+### Optional soundtrack
+
+- Offer a per-video private music upload in render setup, with supported formats and size limit beside the control.
+- Show the selected track and a mix volume slider. FFmpeg mixes it below source audio and continues it over the closing card; without a selected file, retain source-audio behavior.
+- Describe this as a soundtrack for the render, not a general purpose multi-track timeline editor.
 
 ### Video closing card
 

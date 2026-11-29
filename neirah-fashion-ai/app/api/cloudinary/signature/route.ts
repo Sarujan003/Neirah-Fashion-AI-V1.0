@@ -26,6 +26,7 @@ export async function POST(request: Request) {
   try {
     const body = await request.json() as { assetType?: unknown };
     if (body.assetType === "logo") assetType = "logo";
+    else if (body.assetType === "music") assetType = "music";
     else if (body.assetType !== undefined && body.assetType !== "video") {
       return NextResponse.json({ error: "Unsupported asset type." }, { status: 400 });
     }
@@ -35,7 +36,7 @@ export async function POST(request: Request) {
 
   const timestamp = Math.floor(Date.now() / 1000);
   const resourceType = assetType === "logo" ? "image" : "video";
-  const folder = assetType === "logo" ? `neirah/${user.id}/brand` : `neirah/${user.id}/raw`;
+  const folder = assetType === "logo" ? `neirah/${user.id}/brand` : assetType === "music" ? `neirah/${user.id}/music` : `neirah/${user.id}/raw`;
   const publicId = `${folder}/${randomUUID()}`;
   const signedParameters = { folder, public_id: publicId, timestamp, type: "authenticated" };
   const signatureBase = Object.entries(signedParameters)
